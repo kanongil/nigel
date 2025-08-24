@@ -1,5 +1,8 @@
 'use strict';
 
+const Stream = require('stream');
+const Util = require('util');
+
 const Code = require('@hapi/code');
 const Lab = require('@hapi/lab');
 const Nigel = require('..');
@@ -164,7 +167,7 @@ describe('Stream', () => {
             result.push(1);
         });
 
-        stream.on('haystack', (chunk) => {
+        stream.on('data', (chunk) => {
 
             result.push(chunk.toString());
         });
@@ -197,7 +200,7 @@ describe('Stream', () => {
             result.push(null);
         });
 
-        stream.on('haystack', (chunk, g) => {
+        stream.on('data', (chunk, g) => {
 
             expect(stream._haystack.length).to.be.lessThan(7);
             result.push(chunk.toString());
@@ -232,7 +235,7 @@ describe('Stream', () => {
             result.push(1);
         });
 
-        stream.on('haystack', (chunk) => {
+        stream.on('data', (chunk) => {
 
             result.push(chunk.toString());
         });
@@ -255,18 +258,14 @@ describe('Stream', () => {
         const result = [];
 
         const stream = new Nigel.Stream(Buffer.from('123'));
-        stream.on('close', () => {
-
-            expect(result).to.equal([1, 'abc', 1, 'de', 'fg', 1, 'hij1', 1, 'klm', 1, 'nop', '1']);
-            team.attend();
-        });
+        stream.on('close', () => team.attend());
 
         stream.on('needle', () => {
 
             result.push(1);
         });
 
-        stream.on('haystack', (chunk) => {
+        stream.on('data', (chunk) => {
 
             result.push(chunk.toString());
         });
@@ -282,6 +281,7 @@ describe('Stream', () => {
 
         await team.work;
 
+        expect(result).to.equal([1, 'abc', 1, 'de', 'fg', 1, 'hij1', 1, 'klm', 1, 'nop', '1']);
     });
 
     describe('needle()', () => {
@@ -290,20 +290,20 @@ describe('Stream', () => {
 
             const team = new Teamwork.Team();
             const result = [];
+            let needles = 0;
 
             const stream = new Nigel.Stream(Buffer.from('123'));
-            stream.on('close', () => {
-
-                expect(result).to.equal([1, 'abc', 1, 'de', 'fg', '12', '3hi', 1, 'j11', '23klm', '123', 'no', 1, 'p1']);
-                team.attend();
-            });
+            stream.on('close', () => team.attend());
 
             stream.on('needle', () => {
 
                 result.push(1);
+                if (++needles === 2) {
+                    stream.needle(Buffer.from('45'));
+                }
             });
 
-            stream.on('haystack', (chunk) => {
+            stream.on('data', (chunk) => {
 
                 result.push(chunk.toString());
             });
@@ -311,7 +311,6 @@ describe('Stream', () => {
             stream.write('12');
             stream.write('3abc123de');
             stream.write('fg12');
-            stream.needle(Buffer.from('45'));
             stream.write('3hi45j11');
             stream.write('23klm');
             stream.write('123');
@@ -319,6 +318,8 @@ describe('Stream', () => {
             stream.end();
 
             await team.work;
+
+            expect(result).to.equal([1, 'abc', 1, 'de', 'fg12', '3hi', 1, 'j11', '23klm', '123', 'no', 1, 'p1']);
         });
 
         it('changes needle mid stream (on haystack)', async () => {
@@ -327,18 +328,14 @@ describe('Stream', () => {
             const result = [];
 
             const stream = new Nigel.Stream(Buffer.from('123'));
-            stream.on('close', () => {
-
-                expect(result).to.equal([1, 'abc', 1, 'de', 'fg', /**/ '12', '3hi', 1, 'j11', '23klm', '123', 'no', 1, 'p1']);
-                team.attend();
-            });
+            stream.on('close', () => team.attend());
 
             stream.on('needle', () => {
 
                 result.push(1);
             });
 
-            stream.on('haystack', (chunk) => {
+            stream.on('data', (chunk) => {
 
                 result.push(chunk.toString());
                 if (result.length === 5) {                  // After getting 'fg'
@@ -356,6 +353,8 @@ describe('Stream', () => {
             stream.end();
 
             await team.work;
+
+            expect(result).to.equal([1, 'abc', 1, 'de', 'fg', /**/ '12', '3hi', 1, 'j11', '23klm', '123', 'no', 1, 'p1']);
         });
 
         it('changes needle mid stream (on needle)', async () => {
@@ -378,7 +377,7 @@ describe('Stream', () => {
                 }
             });
 
-            stream.on('haystack', (chunk) => {
+            stream.on('data', (chunk) => {
 
                 result.push(chunk.toString());
             });
@@ -412,7 +411,7 @@ describe('Stream', () => {
                 result.push(1);
             });
 
-            stream.on('haystack', (chunk) => {
+            stream.on('data', (chunk) => {
 
                 result.push(chunk.toString());
             });
@@ -425,48 +424,35 @@ describe('Stream', () => {
 
         it('emits events in correct order when nesting streams', async () => {
 
-            const team = new Teamwork.Team();
             const test = '1x2|3|4x|5|6|x7';
             let result = '';
 
-            const x = new Nigel.Stream(Buffer.from('x'));
-            const l = new Nigel.Stream(Buffer.from('|'));
+            const outer = new Nigel.Stream(Buffer.from('x'));
+            const inner = new Nigel.Stream(Buffer.from('|'));
 
-            x.once('close', () => {
+            const pipeline = Util.promisify(Stream.pipeline)(outer, inner);
 
-                l.end();
-            });
-
-            l.once('close', () => {
-
-                expect(result).to.equal(test.replace(/\|/g, '[').replace(/x/g, '*'));
-                team.attend();
-            });
-
-            x.on('needle', () => {
+            outer.on('needle', () => {
 
                 result = result + '*';
             });
 
-            x.on('haystack', (chunk) => {
-
-                l.write(chunk);
-            });
-
-            l.on('needle', () => {
+            inner.on('needle', () => {
 
                 result = result + '[';
             });
 
-            l.on('haystack', (chunk) => {
+            inner.on('data', (chunk) => {
 
                 result = result + chunk.toString();
             });
 
-            x.write(test);
-            x.end();
+            outer.write(test);
+            outer.end();
 
-            await team.work;
+            await pipeline;
+
+            expect(result).to.equal(test.replace(/\|/g, '[').replace(/x/g, '*'));
         });
     });
 
@@ -474,49 +460,36 @@ describe('Stream', () => {
 
         it('emits events in correct order when nesting streams (partial needle)', async () => {
 
-            const team = new Teamwork.Team();
             const test = '7vx7vx7vx';
             let result = '';
 
-            const x = new Nigel.Stream(Buffer.from('x'));
-            const l = new Nigel.Stream(Buffer.from('v|'));
+            const outer = new Nigel.Stream(Buffer.from('x'));
+            const inner = new Nigel.Stream(Buffer.from('v|'));
 
-            x.once('close', () => {
+            const pipeline = Util.promisify(Stream.pipeline)(outer, inner);
 
-                l.end();
-            });
+            outer.on('needle', () => {
 
-            l.once('close', () => {
-
-                expect(result).to.equal(test.replace(/v\|/g, '[').replace(/x/g, '*'));
-                team.attend();
-            });
-
-            x.on('needle', () => {
-
-                l.flush();
+                inner.flush();
                 result = result + '*';
             });
 
-            x.on('haystack', (chunk) => {
-
-                l.write(chunk);
-            });
-
-            l.on('needle', () => {
+            inner.on('needle', () => {
 
                 result = result + '[';
             });
 
-            l.on('haystack', (chunk) => {
+            inner.on('data', (chunk) => {
 
                 result = result + chunk.toString();
             });
 
-            x.write(test);
-            x.end();
+            outer.write(test);
+            outer.end();
 
-            await team.work;
+            await pipeline;
+
+            expect(result).to.equal(test.replace(/v\|/g, '[').replace(/x/g, '*'));
         });
     });
 });
